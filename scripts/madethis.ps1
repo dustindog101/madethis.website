@@ -129,22 +129,36 @@ $contentType = switch ($ext) {
 }
 
 $filename = if ($customFilename) { $customFilename } else { [System.IO.Path]::GetFileName($fullPath) }
-$uploadUrl = "$baseUrl/api/cli/upload?ttl=$ttl"
-
 $curlArgs = @(
-    "-s",
+    "-sS",
+    "--connect-timeout", "10",
+    "--max-time", "120",
     "-w", "`n%{http_code}",
     "-X", "POST",
-    $uploadUrl,
     "-H", "Authorization: Bearer $apiKey",
     "-H", "Content-Type: $contentType",
     "-H", "X-Filename: $filename",
     "--data-binary", "@$normalizedPath"
 )
 
-$respLines = & curl.exe @curlArgs
-if ($LASTEXITCODE -ne 0 -or -not $respLines) {
-    [Console]::Error.WriteLine("error: curl execution failed")
+$respLines = & curl.exe @curlArgs "$baseUrl/api/cli/upload?ttl=$ttl"
+$curlCode = $LASTEXITCODE
+
+# Retry only before HTTP upload. A lost response could otherwise create a second site.
+if (-not $env:MADETHIS_URL -and $curlCode -in 6, 7, 35) {
+    [Console]::Error.WriteLine("warning: cannot connect to madethis.website; trying its Vercel address")
+    $fallbackUrl = "https://madethis-website.vercel.app"
+    $respLines = & curl.exe @curlArgs "$fallbackUrl/api/cli/upload?ttl=$ttl"
+    $curlCode = $LASTEXITCODE
+}
+
+if ($curlCode -ne 0) {
+    [Console]::Error.WriteLine("error: upload connection failed (curl $curlCode)")
+    exit $curlCode
+}
+
+if (-not $respLines) {
+    [Console]::Error.WriteLine("error: curl returned an empty response")
     exit 1
 }
 
